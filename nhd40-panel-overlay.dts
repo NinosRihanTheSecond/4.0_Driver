@@ -17,7 +17,6 @@
                 compatible = "newhaven,nhd40-480480af-msxp";
                 status = "okay";
                 reg = <0>;
-                reset-gpios = <&gpio 17 0>;
                 port {
                     panel_dsi_port: endpoint {
                         remote-endpoint = <&dsi_out_port>;
@@ -25,19 +24,5 @@
                 };
             };
         };
-    };
-    fragment@1 {
-        target = <&gpio>;
-        __overlay__ {
-            nhd40_pins: nhd40_pins {
-                brcm,pins = <17>;
-                brcm,function = <1>;
-                brcm,pull = <0>;
-            };
-        };
-    };
-    __overrides__ {
-        reset = <&nhd40_pins>,"brcm,pins:0",
-                <&nhd40>,"reset-gpios:4";
     };
 };

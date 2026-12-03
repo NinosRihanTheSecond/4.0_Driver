@@ -1,22 +1,13 @@
-// SPDX-License-Identifier: GPL-2.0+
-/*
- * Copyright (C) 2019, Amarula Solutions.
- * Author: Jagan Teki <jagan@amarulasolutions.com>
- */
-
-#include <drm/drm_mipi_dbi.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
 #include <linux/bitfield.h>
-#include <linux/gpio/consumer.h>
 #include <linux/delay.h>
 #include <linux/media-bus-format.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
-#include <linux/spi/spi.h>
 
 #include <video/mipi_display.h>
 
@@ -135,16 +126,10 @@ struct st7701_panel_desc {
 struct st7701 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
-	struct mipi_dbi dbi;
 	const struct st7701_panel_desc *desc;
 
-	struct regulator_bulk_data supplies[2];
-	struct gpio_desc *reset;
 	unsigned int sleep_delay;
 	enum drm_panel_orientation orientation;
-
-	int (*write_command)(struct st7701 *st7701, u8 cmd, const u8 *seq,
-			     size_t len);
 };
 
 static inline struct st7701 *panel_to_st7701(struct drm_panel *panel)
@@ -152,22 +137,10 @@ static inline struct st7701 *panel_to_st7701(struct drm_panel *panel)
 	return container_of(panel, struct st7701, panel);
 }
 
-static int st7701_dsi_write(struct st7701 *st7701, u8 cmd, const u8 *seq,
-			    size_t len)
-{
-	return mipi_dsi_dcs_write(st7701->dsi, cmd, seq, len);
-}
-
-static int st7701_dbi_write(struct st7701 *st7701, u8 cmd, const u8 *seq,
-			    size_t len)
-{
-	return mipi_dbi_command_stackbuf(&st7701->dbi, cmd, seq, len);
-}
-
 #define ST7701_WRITE(st7701, cmd, seq...)				\
 	{								\
 		const u8 d[] = { seq };					\
-		st7701->write_command(st7701, cmd, d, ARRAY_SIZE(d));	\
+		mipi_dsi_dcs_write(st7701->dsi, cmd, d, ARRAY_SIZE(d));	\
 	}
 
 static u8 st7701_vgls_map(struct st7701 *st7701)
@@ -226,10 +199,10 @@ static void st7701_init_sequence(struct st7701 *st7701)
 	/* Command2, BK0 */
 	st7701_switch_cmd_bkx(st7701, true, 0);
 
-	st7701->write_command(st7701, ST7701_CMD2_BK0_PVGAMCTRL, desc->pv_gamma,
-			      ARRAY_SIZE(desc->pv_gamma));
-	st7701->write_command(st7701, ST7701_CMD2_BK0_NVGAMCTRL, desc->nv_gamma,
-			      ARRAY_SIZE(desc->nv_gamma));
+	mipi_dsi_dcs_write(st7701->dsi, ST7701_CMD2_BK0_PVGAMCTRL, desc->pv_gamma,
+			   ARRAY_SIZE(desc->pv_gamma));
+	mipi_dsi_dcs_write(st7701->dsi, ST7701_CMD2_BK0_NVGAMCTRL, desc->nv_gamma,
+			   ARRAY_SIZE(desc->nv_gamma));
 	/*
 	 * Vertical line count configuration:
 	 * Line[6:0]: select number of vertical lines of the TFT matrix in
@@ -322,1315 +295,7 @@ static void st7701_init_sequence(struct st7701 *st7701)
 		   (desc->eot_en ? ST7701_CMD2_BK1_MIPISET1_EOT_EN : 0));
 }
 
-static void ts8550b_gip_sequence(struct st7701 *st7701)
-{
-	/**
-	 * ST7701_SPEC_V1.2 is unable to provide enough information above this
-	 * specific command sequence, so grab the same from vendor BSP driver.
-	 */
-	ST7701_WRITE(st7701, 0xE0, 0x00, 0x00, 0x02);
-	ST7701_WRITE(st7701, 0xE1, 0x0B, 0x00, 0x0D, 0x00, 0x0C, 0x00, 0x0E,
-		   0x00, 0x00, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE2, 0x33, 0x33, 0x44, 0x44, 0x64, 0x00, 0x66,
-		   0x00, 0x65, 0x00, 0x67, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xE3, 0x00, 0x00, 0x33, 0x33);
-	ST7701_WRITE(st7701, 0xE4, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE5, 0x0C, 0x78, 0x3C, 0xA0, 0x0E, 0x78, 0x3C,
-		   0xA0, 0x10, 0x78, 0x3C, 0xA0, 0x12, 0x78, 0x3C, 0xA0);
-	ST7701_WRITE(st7701, 0xE6, 0x00, 0x00, 0x33, 0x33);
-	ST7701_WRITE(st7701, 0xE7, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE8, 0x0D, 0x78, 0x3C, 0xA0, 0x0F, 0x78, 0x3C,
-		   0xA0, 0x11, 0x78, 0x3C, 0xA0, 0x13, 0x78, 0x3C, 0xA0);
-	ST7701_WRITE(st7701, 0xEB, 0x02, 0x02, 0x39, 0x39, 0xEE, 0x44, 0x00);
-	ST7701_WRITE(st7701, 0xEC, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xED, 0xFF, 0xF1, 0x04, 0x56, 0x72, 0x3F, 0xFF,
-		   0xFF, 0xFF, 0xFF, 0xF3, 0x27, 0x65, 0x40, 0x1F, 0xFF);
-}
-
-static void dmt028vghmcmi_1a_gip_sequence(struct st7701 *st7701)
-{
-	ST7701_WRITE(st7701, 0xEE, 0x42);
-	ST7701_WRITE(st7701, 0xE0, 0x00, 0x00, 0x02);
-
-	ST7701_WRITE(st7701, 0xE1,
-		   0x04, 0xA0, 0x06, 0xA0,
-			   0x05, 0xA0, 0x07, 0xA0,
-			   0x00, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE2,
-		   0x00, 0x00, 0x00, 0x00,
-			   0x00, 0x00, 0x00, 0x00,
-			   0x00, 0x00, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xE3,
-		   0x00, 0x00, 0x22, 0x22);
-	ST7701_WRITE(st7701, 0xE4, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE5,
-		   0x0C, 0x90, 0xA0, 0xA0,
-			   0x0E, 0x92, 0xA0, 0xA0,
-			   0x08, 0x8C, 0xA0, 0xA0,
-			   0x0A, 0x8E, 0xA0, 0xA0);
-	ST7701_WRITE(st7701, 0xE6,
-		   0x00, 0x00, 0x22, 0x22);
-	ST7701_WRITE(st7701, 0xE7, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE8,
-		   0x0D, 0x91, 0xA0, 0xA0,
-			   0x0F, 0x93, 0xA0, 0xA0,
-			   0x09, 0x8D, 0xA0, 0xA0,
-			   0x0B, 0x8F, 0xA0, 0xA0);
-	ST7701_WRITE(st7701, 0xEB,
-		   0x00, 0x00, 0xE4, 0xE4,
-			   0x44, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xED,
-		   0xFF, 0xF5, 0x47, 0x6F,
-			   0x0B, 0xA1, 0xAB, 0xFF,
-			   0xFF, 0xBA, 0x1A, 0xB0,
-			   0xF6, 0x74, 0x5F, 0xFF);
-	ST7701_WRITE(st7701, 0xEF,
-		   0x08, 0x08, 0x08, 0x40,
-			   0x3F, 0x64);
-
-	st7701_switch_cmd_bkx(st7701, false, 0);
-
-	st7701_switch_cmd_bkx(st7701, true, 3);
-	ST7701_WRITE(st7701, 0xE6, 0x7C);
-	ST7701_WRITE(st7701, 0xE8, 0x00, 0x0E);
-
-	st7701_switch_cmd_bkx(st7701, false, 0);
-	ST7701_WRITE(st7701, 0x11);
-	msleep(120);
-
-	st7701_switch_cmd_bkx(st7701, true, 3);
-	ST7701_WRITE(st7701, 0xE8, 0x00, 0x0C);
-	msleep(10);
-	ST7701_WRITE(st7701, 0xE8, 0x00, 0x00);
-
-	st7701_switch_cmd_bkx(st7701, false, 0);
-	ST7701_WRITE(st7701, 0x11);
-	msleep(120);
-	ST7701_WRITE(st7701, 0xE8, 0x00, 0x00);
-
-	st7701_switch_cmd_bkx(st7701, false, 0);
-
-	ST7701_WRITE(st7701, 0x3A, 0x70);
-}
-
-static void kd50t048a_gip_sequence(struct st7701 *st7701)
-{
-	/**
-	 * ST7701_SPEC_V1.2 is unable to provide enough information above this
-	 * specific command sequence, so grab the same from vendor BSP driver.
-	 */
-	ST7701_WRITE(st7701, 0xE0, 0x00, 0x00, 0x02);
-	ST7701_WRITE(st7701, 0xE1, 0x08, 0x00, 0x0A, 0x00, 0x07, 0x00, 0x09,
-		   0x00, 0x00, 0x33, 0x33);
-	ST7701_WRITE(st7701, 0xE2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		   0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xE3, 0x00, 0x00, 0x33, 0x33);
-	ST7701_WRITE(st7701, 0xE4, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE5, 0x0E, 0x60, 0xA0, 0xA0, 0x10, 0x60, 0xA0,
-		   0xA0, 0x0A, 0x60, 0xA0, 0xA0, 0x0C, 0x60, 0xA0, 0xA0);
-	ST7701_WRITE(st7701, 0xE6, 0x00, 0x00, 0x33, 0x33);
-	ST7701_WRITE(st7701, 0xE7, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE8, 0x0D, 0x60, 0xA0, 0xA0, 0x0F, 0x60, 0xA0,
-		   0xA0, 0x09, 0x60, 0xA0, 0xA0, 0x0B, 0x60, 0xA0, 0xA0);
-	ST7701_WRITE(st7701, 0xEB, 0x02, 0x01, 0xE4, 0xE4, 0x44, 0x00, 0x40);
-	ST7701_WRITE(st7701, 0xEC, 0x02, 0x01);
-	ST7701_WRITE(st7701, 0xED, 0xAB, 0x89, 0x76, 0x54, 0x01, 0xFF, 0xFF,
-		   0xFF, 0xFF, 0xFF, 0xFF, 0x10, 0x45, 0x67, 0x98, 0xBA);
-}
-
-static void rg_arc_gip_sequence(struct st7701 *st7701)
-{
-	st7701_switch_cmd_bkx(st7701, true, 3);
-	ST7701_WRITE(st7701, 0xEF, 0x08);
-	st7701_switch_cmd_bkx(st7701, true, 0);
-	ST7701_WRITE(st7701, 0xC7, 0x04);
-	ST7701_WRITE(st7701, 0xCC, 0x38);
-	st7701_switch_cmd_bkx(st7701, true, 1);
-	ST7701_WRITE(st7701, 0xB9, 0x10);
-	ST7701_WRITE(st7701, 0xBC, 0x03);
-	ST7701_WRITE(st7701, 0xC0, 0x89);
-	ST7701_WRITE(st7701, 0xE0, 0x00, 0x00, 0x02);
-	ST7701_WRITE(st7701, 0xE1, 0x04, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00,
-		   0x00, 0x00, 0x20, 0x20);
-	ST7701_WRITE(st7701, 0xE2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		   0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xE3, 0x00, 0x00, 0x33, 0x00);
-	ST7701_WRITE(st7701, 0xE4, 0x22, 0x00);
-	ST7701_WRITE(st7701, 0xE5, 0x04, 0x5C, 0xA0, 0xA0, 0x06, 0x5C, 0xA0,
-		   0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xE6, 0x00, 0x00, 0x33, 0x00);
-	ST7701_WRITE(st7701, 0xE7, 0x22, 0x00);
-	ST7701_WRITE(st7701, 0xE8, 0x05, 0x5C, 0xA0, 0xA0, 0x07, 0x5C, 0xA0,
-		   0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xEB, 0x02, 0x00, 0x40, 0x40, 0x00, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xEC, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xED, 0xFA, 0x45, 0x0B, 0xFF, 0xFF, 0xFF, 0xFF,
-		   0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xB0, 0x54, 0xAF);
-	ST7701_WRITE(st7701, 0xEF, 0x08, 0x08, 0x08, 0x45, 0x3F, 0x54);
-	st7701_switch_cmd_bkx(st7701, false, 0);
-	ST7701_WRITE(st7701, MIPI_DCS_SET_ADDRESS_MODE, 0x17);
-	ST7701_WRITE(st7701, MIPI_DCS_SET_PIXEL_FORMAT, 0x77);
-	ST7701_WRITE(st7701, MIPI_DCS_EXIT_SLEEP_MODE, 0x00);
-	msleep(120);
-}
-
-static void rg28xx_gip_sequence(struct st7701 *st7701)
-{
-	st7701_switch_cmd_bkx(st7701, true, 3);
-	ST7701_WRITE(st7701, 0xEF, 0x08);
-
-	st7701_switch_cmd_bkx(st7701, true, 0);
-	ST7701_WRITE(st7701, 0xC3, 0x02, 0x10, 0x02);
-	ST7701_WRITE(st7701, 0xC7, 0x04);
-	ST7701_WRITE(st7701, 0xCC, 0x10);
-
-	st7701_switch_cmd_bkx(st7701, true, 1);
-	ST7701_WRITE(st7701, 0xEE, 0x42);
-	ST7701_WRITE(st7701, 0xE0, 0x00, 0x00, 0x02);
-
-	ST7701_WRITE(st7701, 0xE1, 0x04, 0xA0, 0x06, 0xA0, 0x05, 0xA0, 0x07, 0xA0,
-		   0x00, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		   0x00, 0x00, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xE3, 0x00, 0x00, 0x22, 0x22);
-	ST7701_WRITE(st7701, 0xE4, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE5, 0x0C, 0x90, 0xA0, 0xA0, 0x0E, 0x92, 0xA0, 0xA0,
-		   0x08, 0x8C, 0xA0, 0xA0, 0x0A, 0x8E, 0xA0, 0xA0);
-	ST7701_WRITE(st7701, 0xE6, 0x00, 0x00, 0x22, 0x22);
-	ST7701_WRITE(st7701, 0xE7, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE8, 0x0D, 0x91, 0xA0, 0xA0, 0x0F, 0x93, 0xA0, 0xA0,
-		   0x09, 0x8D, 0xA0, 0xA0, 0x0B, 0x8F, 0xA0, 0xA0);
-	ST7701_WRITE(st7701, 0xEB, 0x00, 0x00, 0xE4, 0xE4, 0x44, 0x00, 0x40);
-	ST7701_WRITE(st7701, 0xED, 0xFF, 0xF5, 0x47, 0x6F, 0x0B, 0xA1, 0xBA, 0xFF,
-		   0xFF, 0xAB, 0x1A, 0xB0, 0xF6, 0x74, 0x5F, 0xFF);
-	ST7701_WRITE(st7701, 0xEF, 0x08, 0x08, 0x08, 0x45, 0x3F, 0x54);
-
-	st7701_switch_cmd_bkx(st7701, false, 0);
-
-	st7701_switch_cmd_bkx(st7701, true, 3);
-	ST7701_WRITE(st7701, 0xE6, 0x16);
-	ST7701_WRITE(st7701, 0xE8, 0x00, 0x0E);
-
-	st7701_switch_cmd_bkx(st7701, false, 0);
-	ST7701_WRITE(st7701, MIPI_DCS_SET_ADDRESS_MODE, 0x10);
-	ST7701_WRITE(st7701, MIPI_DCS_EXIT_SLEEP_MODE);
-	msleep(120);
-
-	st7701_switch_cmd_bkx(st7701, true, 3);
-	ST7701_WRITE(st7701, 0xE8, 0x00, 0x0C);
-	msleep(10);
-	ST7701_WRITE(st7701, 0xE8, 0x00, 0x00);
-	st7701_switch_cmd_bkx(st7701, false, 0);
-}
-
-static void wf40eswaa6mnn0_gip_sequence(struct st7701 *st7701)
-{
-	ST7701_WRITE(st7701, 0xE0, 0x00, 0x28, 0x02);
-	ST7701_WRITE(st7701, 0xE1, 0x08, 0xA0, 0x00, 0x00, 0x07, 0xA0, 0x00,
-		   0x00, 0x00, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE2, 0x11, 0x11, 0x44, 0x44, 0xED, 0xA0, 0x00,
-		   0x00, 0xEC, 0xA0, 0x00, 0x00);
-	ST7701_WRITE(st7701, 0xE3, 0x00, 0x00, 0x11, 0x11);
-	ST7701_WRITE(st7701, 0xE4, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE5, 0x0A, 0xE9, 0xD8, 0xA0, 0x0C, 0xEB, 0xD8,
-		   0xA0, 0x0E, 0xED, 0xD8, 0xA0, 0x10, 0xEF, 0xD8, 0xA0);
-	ST7701_WRITE(st7701, 0xE6, 0x00, 0x00, 0x11, 0x11);
-	ST7701_WRITE(st7701, 0xE7, 0x44, 0x44);
-	ST7701_WRITE(st7701, 0xE8, 0x09, 0xE8, 0xD8, 0xA0, 0x0B, 0xEA, 0xD8,
-		   0xA0, 0x0D, 0xEC, 0xD8, 0xA0, 0x0F, 0xEE, 0xD8, 0xA0);
-	ST7701_WRITE(st7701, 0xEB, 0x00, 0x00, 0xE4, 0xE4, 0x88, 0x00, 0x40);
-	ST7701_WRITE(st7701, 0xEC, 0x3C, 0x00);
-	ST7701_WRITE(st7701, 0xED, 0xAB, 0x89, 0x76, 0x54, 0x02, 0xFF, 0xFF,
-		   0xFF, 0xFF, 0xFF, 0xFF, 0x20, 0x45, 0x67, 0x98, 0xBA);
-	ST7701_WRITE(st7701, MIPI_DCS_SET_ADDRESS_MODE, 0);
-}
-
-static void txw210001b0_gip_sequence(struct st7701 *st7701)
-{
-	ST7701_WRITE(st7701, MIPI_DCS_SOFT_RESET);
-
-	usleep_range(5000, 7000);
-
-	st7701_switch_cmd_bkx(st7701, true, 0);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK0_LNESET, 0x3B, 0x0);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK0_PORCTRL, 0xB, 0x2);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK0_INVSEL, 0x0, 0x2);
-
-	ST7701_WRITE(st7701, 0xCC, 0x10);
-
-	st7701_switch_cmd_bkx(st7701, true, 1);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_VRHS, 0x5D);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_VCOM, 0x43);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_VGHSS, 0x81);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_TESTCMD, 0x80);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_VGLS, 0x43);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_PWCTLR1, 0x85);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_PWCTLR2, 0x20);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_SPD1, 0x78);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_SPD2, 0x78);
-
-	ST7701_WRITE(st7701, ST7701_CMD2_BK1_MIPISET1, 0x88);
-
-	ST7701_WRITE(st7701, 0xE0, 0x0, 0x0, 0x2);
-
-	ST7701_WRITE(st7701, 0xE1,
-		     0x3, 0xA0, 0x0, 0x0, 0x4, 0xA0, 0x0, 0x0,
-		     0x0, 0x20, 0x20);
-
-	ST7701_WRITE(st7701, 0xE2,
-		     0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-		     0x0, 0x0, 0x0, 0x0, 0x0);
-
-	ST7701_WRITE(st7701, 0xE3, 0x0, 0x0, 0x11, 0x0);
-
-	ST7701_WRITE(st7701, 0xE4, 0x22, 0x0);
-
-	ST7701_WRITE(st7701, 0xE5,
-		     0x5, 0xEC, 0xA0, 0xA0, 0x7, 0xEE, 0xA0, 0xA0,
-		     0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0);
-
-	ST7701_WRITE(st7701, 0xE6, 0x0, 0x0, 0x11, 0x0);
-
-	ST7701_WRITE(st7701, 0xE7, 0x22, 0x0);
-
-	ST7701_WRITE(st7701, 0xE8,
-		     0x6, 0xED, 0xA0, 0xA0, 0x8, 0xEF, 0xA0, 0xA0,
-		     0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0);
-
-	ST7701_WRITE(st7701, 0xEB,
-		     0x0, 0x0, 0x40, 0x40, 0x0, 0x0, 0x0);
-
-	ST7701_WRITE(st7701, 0xED,
-		     0xFF, 0xFF, 0xFF, 0xBA, 0xA, 0xBF, 0x45, 0xFF,
-		     0xFF, 0x54, 0xFB, 0xA0, 0xAB, 0xFF, 0xFF, 0xFF);
-
-	ST7701_WRITE(st7701, 0xEF, 0x10, 0xD, 0x4, 0x8, 0x3F, 0x1F);
-
-	st7701_switch_cmd_bkx(st7701, true, 3);
-
-	ST7701_WRITE(st7701, 0xEF, 0x8);
-
-	st7701_switch_cmd_bkx(st7701, false, 0);
-
-	ST7701_WRITE(st7701, 0xCD, 0x8);  /* RGB format COLCTRL */
-
-	ST7701_WRITE(st7701, 0x36, 0x8); /* MadCtl */
-
-	ST7701_WRITE(st7701, 0x3A, 0x66);  /* Colmod */
-
-	ST7701_WRITE(st7701, MIPI_DCS_EXIT_SLEEP_MODE);
-}
-
-static int st7701_prepare(struct drm_panel *panel)
-{
-	struct st7701 *st7701 = panel_to_st7701(panel);
-	int ret;
-
-	gpiod_set_value(st7701->reset, 0);
-
-	ret = regulator_bulk_enable(ARRAY_SIZE(st7701->supplies),
-				    st7701->supplies);
-	if (ret < 0)
-		return ret;
-	msleep(20);
-
-	gpiod_set_value(st7701->reset, 1);
-	msleep(150);
-
-	st7701_init_sequence(st7701);
-
-	if (st7701->desc->gip_sequence)
-		st7701->desc->gip_sequence(st7701);
-
-	/* Disable Command2 */
-	st7701_switch_cmd_bkx(st7701, false, 0);
-
-	return 0;
-}
-
-static int st7701_enable(struct drm_panel *panel)
-{
-	struct st7701 *st7701 = panel_to_st7701(panel);
-
-	ST7701_WRITE(st7701, MIPI_DCS_SET_DISPLAY_ON, 0x00);
-
-	return 0;
-}
-
-static int st7701_disable(struct drm_panel *panel)
-{
-	struct st7701 *st7701 = panel_to_st7701(panel);
-
-	ST7701_WRITE(st7701, MIPI_DCS_SET_DISPLAY_OFF, 0x00);
-
-	return 0;
-}
-
-static int st7701_unprepare(struct drm_panel *panel)
-{
-	struct st7701 *st7701 = panel_to_st7701(panel);
-
-	ST7701_WRITE(st7701, MIPI_DCS_ENTER_SLEEP_MODE, 0x00);
-
-	msleep(st7701->sleep_delay);
-
-	gpiod_set_value(st7701->reset, 0);
-
-	/**
-	 * During the Resetting period, the display will be blanked
-	 * (The display is entering blanking sequence, which maximum
-	 * time is 120 ms, when Reset Starts in Sleep Out –mode. The
-	 * display remains the blank state in Sleep In –mode.) and
-	 * then return to Default condition for Hardware Reset.
-	 *
-	 * So we need wait sleep_delay time to make sure reset completed.
-	 */
-	msleep(st7701->sleep_delay);
-
-	regulator_bulk_disable(ARRAY_SIZE(st7701->supplies), st7701->supplies);
-
-	return 0;
-}
-
-static int st7701_get_modes(struct drm_panel *panel,
-			    struct drm_connector *connector)
-{
-	struct st7701 *st7701 = panel_to_st7701(panel);
-	const struct drm_display_mode *desc_mode = st7701->desc->mode;
-	struct drm_display_mode *mode;
-
-	mode = drm_mode_duplicate(connector->dev, desc_mode);
-	if (!mode) {
-		dev_err(panel->dev, "failed to add mode %ux%u@%u\n",
-			desc_mode->hdisplay, desc_mode->vdisplay,
-			drm_mode_vrefresh(desc_mode));
-		return -ENOMEM;
-	}
-
-	drm_mode_set_name(mode);
-	drm_mode_probed_add(connector, mode);
-
-	if (st7701->desc->mediabus_format)
-		drm_display_info_set_bus_formats(&connector->display_info,
-						 &st7701->desc->mediabus_format,
-						 1);
-
-	connector->display_info.width_mm = desc_mode->width_mm;
-	connector->display_info.height_mm = desc_mode->height_mm;
-	connector->display_info.bus_flags = st7701->desc->bus_flags;
-
-	/*
-	 * TODO: Remove once all drm drivers call
-	 * drm_connector_set_orientation_from_panel()
-	 */
-	drm_connector_set_panel_orientation(connector, st7701->orientation);
-
-	return 1;
-}
-
-static enum drm_panel_orientation st7701_get_orientation(struct drm_panel *panel)
-{
-	struct st7701 *st7701 = panel_to_st7701(panel);
-
-	return st7701->orientation;
-}
-
-static const struct drm_panel_funcs st7701_funcs = {
-	.disable	= st7701_disable,
-	.unprepare	= st7701_unprepare,
-	.prepare	= st7701_prepare,
-	.enable		= st7701_enable,
-	.get_modes	= st7701_get_modes,
-	.get_orientation = st7701_get_orientation,
-};
-
-static const struct drm_display_mode ts8550b_mode = {
-	.clock		= 27500,
-
-	.hdisplay	= 480,
-	.hsync_start	= 480 + 38,
-	.hsync_end	= 480 + 38 + 12,
-	.htotal		= 480 + 38 + 12 + 12,
-
-	.vdisplay	= 854,
-	.vsync_start	= 854 + 18,
-	.vsync_end	= 854 + 18 + 8,
-	.vtotal		= 854 + 18 + 8 + 4,
-
-	.width_mm	= 69,
-	.height_mm	= 139,
-
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-};
-
-static const struct st7701_panel_desc ts8550b_desc = {
-	.mode = &ts8550b_mode,
-	.lanes = 2,
-	.format = MIPI_DSI_FMT_RGB888,
-	.panel_sleep_delay = 80, /* panel need extra 80ms for sleep out cmd */
-
-	.pv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0xe),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x15),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xf),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x8),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x23),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x13),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0x12),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x2b),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x34),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1f)
-	},
-	.nv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0xe),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0x2) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x15),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xf),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x13),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x7),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x9),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x8),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x22),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x10),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0xe),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x2c),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x34),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1f)
-	},
-	.nlinv = 7,
-	.vop_uv = 4400000,
-	.vcom_uv = 337500,
-	.vgh_mv = 15000,
-	.vgl_mv = -9510,
-	.avdd_mv = 6600,
-	.avcl_mv = -4400,
-	.gamma_op_bias = OP_BIAS_MAX,
-	.input_op_bias = OP_BIAS_MIN,
-	.output_op_bias = OP_BIAS_MIN,
-	.t2d_ns = 1600,
-	.t3d_ns = 10400,
-	.eot_en = true,
-	.gip_sequence = ts8550b_gip_sequence,
-};
-
-static const struct drm_display_mode dmt028vghmcmi_1a_mode = {
-	.clock		= 22325,
-
-	.hdisplay	= 480,
-	.hsync_start	= 480 + 40,
-	.hsync_end	= 480 + 40 + 4,
-	.htotal		= 480 + 40 + 4 + 20,
-
-	.vdisplay	= 640,
-	.vsync_start	= 640 + 2,
-	.vsync_end	= 640 + 2 + 40,
-	.vtotal		= 640 + 2 + 40 + 16,
-
-	.width_mm	= 56,
-	.height_mm	= 78,
-
-	.flags		= DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
-
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-};
-
-static const struct st7701_panel_desc dmt028vghmcmi_1a_desc = {
-	.mode = &dmt028vghmcmi_1a_mode,
-	.lanes = 2,
-	.format = MIPI_DSI_FMT_RGB888,
-	.panel_sleep_delay = 5, /* panel need extra 5ms for sleep out cmd */
-
-	.pv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x10),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x17),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xd),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x6),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x8),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x7),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x1f),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x11),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0xe),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x29),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x30),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1f)
-	},
-	.nv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0xd),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x14),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xe),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x6),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x8),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x20),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x13),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0x13),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x26),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x30),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1f)
-	},
-	.nlinv = 1,
-	.vop_uv = 4800000,
-	.vcom_uv = 1650000,
-	.vgh_mv = 15000,
-	.vgl_mv = -10170,
-	.avdd_mv = 6600,
-	.avcl_mv = -4400,
-	.gamma_op_bias = OP_BIAS_MIDDLE,
-	.input_op_bias = OP_BIAS_MIN,
-	.output_op_bias = OP_BIAS_MIN,
-	.t2d_ns = 1600,
-	.t3d_ns = 10400,
-	.eot_en = true,
-	.gip_sequence = dmt028vghmcmi_1a_gip_sequence,
-};
-
-static const struct drm_display_mode kd50t048a_mode = {
-	.clock          = 27500,
-
-	.hdisplay       = 480,
-	.hsync_start    = 480 + 2,
-	.hsync_end      = 480 + 2 + 10,
-	.htotal         = 480 + 2 + 10 + 2,
-
-	.vdisplay       = 854,
-	.vsync_start    = 854 + 2,
-	.vsync_end      = 854 + 2 + 2,
-	.vtotal         = 854 + 2 + 2 + 17,
-
-	.width_mm       = 69,
-	.height_mm      = 139,
-
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-};
-
-static const struct st7701_panel_desc kd50t048a_desc = {
-	.mode = &kd50t048a_mode,
-	.lanes = 2,
-	.format = MIPI_DSI_FMT_RGB888,
-	.panel_sleep_delay = 0,
-
-	.pv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0xd),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x14),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xd),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x10),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x2),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x8),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x1e),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x13),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 2) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x23),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x29),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x18)
-	},
-	.nv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0xc),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x14),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xc),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x10),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x3),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x8),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x7),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x20),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x13),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 2) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x24),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x29),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x18)
-	},
-	.nlinv = 1,
-	.vop_uv = 4887500,
-	.vcom_uv = 937500,
-	.vgh_mv = 15000,
-	.vgl_mv = -9510,
-	.avdd_mv = 6600,
-	.avcl_mv = -4400,
-	.gamma_op_bias = OP_BIAS_MIDDLE,
-	.input_op_bias = OP_BIAS_MIN,
-	.output_op_bias = OP_BIAS_MIN,
-	.t2d_ns = 1600,
-	.t3d_ns = 10400,
-	.eot_en = true,
-	.gip_sequence = kd50t048a_gip_sequence,
-};
-
-static const struct drm_display_mode rg_arc_mode = {
-	.clock          = 25600,
-
-	.hdisplay	= 480,
-	.hsync_start	= 480 + 60,
-	.hsync_end	= 480 + 60 + 42,
-	.htotal         = 480 + 60 + 42 + 60,
-
-	.vdisplay	= 640,
-	.vsync_start	= 640 + 10,
-	.vsync_end	= 640 + 10 + 4,
-	.vtotal         = 640 + 10 + 4 + 16,
-
-	.width_mm	= 63,
-	.height_mm	= 84,
-
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-};
-
-static const struct st7701_panel_desc rg_arc_desc = {
-	.mode = &rg_arc_mode,
-	.lanes = 2,
-	.format = MIPI_DSI_FMT_RGB888,
-	.panel_sleep_delay = 80,
-
-	.pv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0x01) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x16),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x1d),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0x0e),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x12),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x06),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x0c),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x0a),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x09),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x25),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x00),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x03),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0x00),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x3f),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x3f),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1c)
-	},
-	.nv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0x01) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x16),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x1e),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0x0e),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x06),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x0c),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x08),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x09),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x26),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x00),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x15),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0x00),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x3f),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x3f),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1c)
-	},
-	.nlinv = 0,
-	.vop_uv = 4500000,
-	.vcom_uv = 762500,
-	.vgh_mv = 15000,
-	.vgl_mv = -9510,
-	.avdd_mv = 6600,
-	.avcl_mv = -4400,
-	.gamma_op_bias = OP_BIAS_MIDDLE,
-	.input_op_bias = OP_BIAS_MIN,
-	.output_op_bias = OP_BIAS_MIN,
-	.t2d_ns = 1600,
-	.t3d_ns = 10400,
-	.eot_en = true,
-	.gip_sequence = rg_arc_gip_sequence,
-};
-
-static const struct drm_display_mode rg28xx_mode = {
-	.clock		= 22325,
-
-	.hdisplay	= 480,
-	.hsync_start	= 480 + 40,
-	.hsync_end	= 480 + 40 + 4,
-	.htotal		= 480 + 40 + 4 + 20,
-
-	.vdisplay	= 640,
-	.vsync_start	= 640 + 2,
-	.vsync_end	= 640 + 2 + 40,
-	.vtotal		= 640 + 2 + 40 + 16,
-
-	.width_mm	= 44,
-	.height_mm	= 58,
-
-	.flags		= DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
-
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-};
-
-static const struct st7701_panel_desc rg28xx_desc = {
-	.mode = &rg28xx_mode,
-
-	.panel_sleep_delay = 80,
-
-	.pv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x10),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x17),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xd),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x6),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x8),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x7),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x1f),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x11),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0xe),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x29),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x30),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1f)
-	},
-	.nv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0xd),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x14),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xe),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x6),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x8),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x20),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x13),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0x13),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x26),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x30),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1f)
-	},
-	.nlinv = 7,
-	.vop_uv = 4800000,
-	.vcom_uv = 1512500,
-	.vgh_mv = 15000,
-	.vgl_mv = -11730,
-	.avdd_mv = 6600,
-	.avcl_mv = -4400,
-	.gamma_op_bias = OP_BIAS_MIDDLE,
-	.input_op_bias = OP_BIAS_MIN,
-	.output_op_bias = OP_BIAS_MIN,
-	.t2d_ns = 1600,
-	.t3d_ns = 10400,
-	.eot_en = true,
-	.gip_sequence = rg28xx_gip_sequence,
-};
-
-static const struct drm_display_mode wf40eswaa6mnn0_mode = {
-	.clock		= 18306,
-
-	.hdisplay	= 480,
-	.hsync_start	= 480 + 2,
-	.hsync_end	= 480 + 2 + 45,
-	.htotal		= 480 + 2 + 45  + 13,
-
-	.vdisplay	= 480,
-	.vsync_start	= 480 + 2,
-	.vsync_end	= 480 + 2 + 70,
-	.vtotal		= 480 + 2 + 70 + 13,
-
-	.width_mm	= 72,
-	.height_mm	= 70,
-
-	.flags		= DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
-
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-};
-
-static const struct drm_display_mode txw210001b0_mode = {
-	.clock		= 19200,
-
-	.hdisplay	= 480,
-	.hsync_start	= 480 + 10,
-	.hsync_end	= 480 + 10 + 16,
-	.htotal		= 480 + 10 + 16 + 56,
-
-	.vdisplay	= 480,
-	.vsync_start	= 480 + 15,
-	.vsync_end	= 480 + 15 + 60,
-	.vtotal		= 480 + 15 + 60 + 15,
-
-	.width_mm	= 53,
-	.height_mm	= 53,
-	.flags = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
-
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-};
-
-static const struct st7701_panel_desc wf40eswaa6mnn0_desc = {
-	.mode = &wf40eswaa6mnn0_mode,
-	.lanes = 2,
-	.format = MIPI_DSI_FMT_RGB888,
-	.panel_sleep_delay = 0,
-
-	.pv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0x1),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x08),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x10),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0x0c),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x10),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x08),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x10),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x0c),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x08),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x22),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x04),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x14),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0x12),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0xb3),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x3a),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1f)
-	},
-	.nv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x13),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x19),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x1f),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0x0f),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x14),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x07),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x07),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x08),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x07),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x22),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x02),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0xf),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0x0f),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0xa3),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x29),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x0d)
-	},
-	.nlinv = 3,
-	.vop_uv = 4737500,
-	.vcom_uv = 662500,
-	.vgh_mv = 15000,
-	.vgl_mv = -10170,
-	.avdd_mv = 6600,
-	.avcl_mv = -4600,
-	.gamma_op_bias = OP_BIAS_MIDDLE,
-	.input_op_bias = OP_BIAS_MIDDLE,
-	.output_op_bias = OP_BIAS_MIN,
-	.t2d_ns = 1600,
-	.t3d_ns = 10400,
-	.eot_en = true,
-	.gip_sequence = wf40eswaa6mnn0_gip_sequence,
-};
-
-static const struct st7701_panel_desc txw210001b0_desc = {
-	.mode = &txw210001b0_mode,
-	.mediabus_format = MEDIA_BUS_FMT_RGB888_1X24,
-	.pv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0x2),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x13),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x1b),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xd),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x10),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x7),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x7),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x24),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x11),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0xe),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x2c),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x33),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1d)
-	},
-	.nv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x13),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0x0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x1b),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xd),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x7),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x7),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x24),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x11),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0xe),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x2c),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x33),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1d)
-	},
-	.gip_sequence = txw210001b0_gip_sequence,
-	.bus_flags = DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE,
-};
-
-static const struct st7701_panel_desc hyperpixel2r_desc = {
-	.mode = &txw210001b0_mode,
-	.mediabus_format = MEDIA_BUS_FMT_RGB666_1X24_CPADHI,
-	.pv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0x2),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x13),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x1b),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xd),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x10),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x7),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x7),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x24),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x11),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0xe),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x2c),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x33),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1d)
-	},
-	.nv_gamma = {
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC0_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC4_MASK, 0x13),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0x0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC8_MASK, 0x1b),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC16_MASK, 0xd),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC24_MASK, 0x11),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC52_MASK, 0x5),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC80_MASK, 0x8),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC108_MASK, 0x7),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC147_MASK, 0x7),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC175_MASK, 0x24),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC203_MASK, 0x4),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC231_MASK, 0x11),
-
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC239_MASK, 0xe),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC247_MASK, 0x2c),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC251_MASK, 0x33),
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_AJ_MASK, 0) |
-		CFIELD_PREP(ST7701_CMD2_BK0_GAMCTRL_VC255_MASK, 0x1d)
-	},
-	.gip_sequence = txw210001b0_gip_sequence,
-	.bus_flags = DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE,
-};
-
-static void st7701_cleanup(void *data)
-{
-	struct st7701 *st7701 = (struct st7701 *)data;
-
-	drm_panel_remove(&st7701->panel);
-	drm_panel_disable(&st7701->panel);
-	drm_panel_unprepare(&st7701->panel);
-}
-
-static int st7701_probe(struct device *dev, int connector_type)
-{
-	const struct st7701_panel_desc *desc;
-	struct st7701 *st7701;
-	int ret;
-
-	st7701 = devm_drm_panel_alloc(dev, struct st7701, panel, &st7701_funcs,
-				      connector_type);
-	if (IS_ERR(st7701))
-		return PTR_ERR(st7701);
-
-	desc = of_device_get_match_data(dev);
-	if (!desc)
-		return -ENODEV;
-
-	st7701->supplies[0].supply = "VCC";
-	st7701->supplies[1].supply = "IOVCC";
-
-	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(st7701->supplies),
-				      st7701->supplies);
-	if (ret < 0)
-		return ret;
-
-	st7701->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
-	if (IS_ERR(st7701->reset)) {
-		dev_err(dev, "Couldn't get our reset GPIO\n");
-		return PTR_ERR(st7701->reset);
-	}
-
-	ret = of_drm_get_panel_orientation(dev->of_node, &st7701->orientation);
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "Failed to get orientation\n");
-
-	st7701->panel.prepare_prev_first = true;
-
-	/**
-	 * Once sleep out has been issued, ST7701 IC required to wait 120ms
-	 * before initiating new commands.
-	 *
-	 * On top of that some panels might need an extra delay to wait, so
-	 * add panel specific delay for those cases. As now this panel specific
-	 * delay information is referenced from those panel BSP driver, example
-	 * ts8550b and there is no valid documentation for that.
-	 */
-	st7701->sleep_delay = 120 + desc->panel_sleep_delay;
-
-	ret = drm_panel_of_backlight(&st7701->panel);
-	if (ret)
-		return ret;
-
-	drm_panel_add(&st7701->panel);
-
-	dev_set_drvdata(dev, st7701);
-	st7701->desc = desc;
-
-	return devm_add_action_or_reset(dev, st7701_cleanup, st7701);
-}
-
-static int st7701_dsi_probe(struct mipi_dsi_device *dsi)
-{
-	struct st7701 *st7701;
-	int err;
-
-	err = st7701_probe(&dsi->dev, DRM_MODE_CONNECTOR_DSI);
-	if (err)
-		return err;
-
-	st7701 = dev_get_drvdata(&dsi->dev);
-	st7701->dsi = dsi;
-	st7701->write_command = st7701_dsi_write;
-
-	if (!st7701->desc->lanes)
-		return dev_err_probe(&dsi->dev, -EINVAL, "This panel is not for MIPI DSI\n");
-
-	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
-			  MIPI_DSI_MODE_LPM | MIPI_DSI_CLOCK_NON_CONTINUOUS;
-	dsi->format = st7701->desc->format;
-	dsi->lanes = st7701->desc->lanes;
-
-	err = mipi_dsi_attach(dsi);
-	if (err)
-		return dev_err_probe(&dsi->dev, err, "Failed to init MIPI DSI\n");
-
-	return 0;
-}
-
-static int st7701_spi_probe(struct spi_device *spi)
-{
-	struct st7701 *st7701;
-	struct gpio_desc *dc;
-	int err;
-
-	err = st7701_probe(&spi->dev, DRM_MODE_CONNECTOR_DPI);
-	if (err)
-		return err;
-
-	st7701 = dev_get_drvdata(&spi->dev);
-	st7701->write_command = st7701_dbi_write;
-
-	dc = devm_gpiod_get_optional(&spi->dev, "dc", GPIOD_OUT_LOW);
-	if (IS_ERR(dc))
-		return dev_err_probe(&spi->dev, PTR_ERR(dc), "Failed to get GPIO for D/CX\n");
-
-	err = mipi_dbi_spi_init(spi, &st7701->dbi, dc);
-	if (err)
-		return dev_err_probe(&spi->dev, err, "Failed to init MIPI DBI\n");
-	st7701->dbi.read_commands = NULL;
-
-	return 0;
-}
-
-static void st7701_dsi_remove(struct mipi_dsi_device *dsi)
-{
-	mipi_dsi_detach(dsi);
-}
-
-/* Newhaven NHD-2.1-480480AF-ASXP*/
+/* Newhaven NHD-4.0-480480AF-MSXP (ST7701SN) */
 
 static const struct drm_display_mode nhd40_480480_mode = {
 	.clock		= 25000,
@@ -1749,85 +414,213 @@ static const struct st7701_panel_desc nhd40_480480_desc = {
 	.gip_sequence = nhd40_480480_gip_sequence,
 };
 
+#define ST7701_RDDPM_DISPLAY_ON		BIT(2)
+
+/*
+ * Read the DCS power mode (0x0A). If the display-on bit is set the panel kept
+ * its configuration (warm reboot, panel power never dropped), so the init
+ * sequence must not be sent again. Any read failure is treated as a cold
+ * start.
+ */
+static bool st7701_display_on(struct st7701 *st7701)
+{
+	struct mipi_dsi_device *dsi = st7701->dsi;
+	unsigned long old_flags = dsi->mode_flags;
+	u8 mode = 0;
+	int ret;
+
+	/* Reads go over LP with bus turnaround on lane 0 */
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	ret = mipi_dsi_set_maximum_return_packet_size(dsi, 1);
+	if (ret < 0) {
+		dev_warn(&dsi->dev, "set max return size failed (%d)\n", ret);
+		goto fail;
+	}
+
+	ret = mipi_dsi_dcs_read(dsi, MIPI_DCS_GET_POWER_MODE, &mode, 1);
+	if (ret != 1) {
+		dev_warn(&dsi->dev, "RDDPM read failed (%d)\n", ret);
+		goto fail;
+	}
+
+	dsi->mode_flags = old_flags;
+
+	dev_info(&dsi->dev, "RDDPM = 0x%02x (reset default 0x08)\n", mode);
+
+	return mode & ST7701_RDDPM_DISPLAY_ON;
+
+fail:
+	dsi->mode_flags = old_flags;
+	return false;	/* can't tell, so do a full init */
+}
+
+static int st7701_enable(struct drm_panel *panel)
+{
+	struct st7701 *st7701 = panel_to_st7701(panel);
+
+	if (!st7701_display_on(st7701)) {
+		/* Cold start (reset comes from the RC circuit), full init */
+		st7701_init_sequence(st7701);
+		st7701->desc->gip_sequence(st7701);
+
+		/* Disable Command2 */
+		st7701_switch_cmd_bkx(st7701, false, 0);
+	}
+
+	ST7701_WRITE(st7701, MIPI_DCS_EXIT_SLEEP_MODE, 0x00);
+	msleep(st7701->sleep_delay);
+
+	ST7701_WRITE(st7701, MIPI_DCS_SET_DISPLAY_ON, 0x00);
+
+	return 0;
+}
+
+static void st7701_dsi_shutdown(struct mipi_dsi_device *dsi)
+{
+	struct st7701 *st7701 = mipi_dsi_get_drvdata(dsi);
+
+	ST7701_WRITE(st7701, MIPI_DCS_ENTER_SLEEP_MODE, 0x00);
+	msleep(st7701->sleep_delay);
+}
+
+static int st7701_get_modes(struct drm_panel *panel,
+			    struct drm_connector *connector)
+{
+	struct st7701 *st7701 = panel_to_st7701(panel);
+	const struct drm_display_mode *desc_mode = st7701->desc->mode;
+	struct drm_display_mode *mode;
+
+	mode = drm_mode_duplicate(connector->dev, desc_mode);
+	if (!mode) {
+		dev_err(panel->dev, "failed to add mode %ux%u@%u\n",
+			desc_mode->hdisplay, desc_mode->vdisplay,
+			drm_mode_vrefresh(desc_mode));
+		return -ENOMEM;
+	}
+
+	drm_mode_set_name(mode);
+	drm_mode_probed_add(connector, mode);
+
+	if (st7701->desc->mediabus_format)
+		drm_display_info_set_bus_formats(&connector->display_info,
+						 &st7701->desc->mediabus_format,
+						 1);
+
+	connector->display_info.width_mm = desc_mode->width_mm;
+	connector->display_info.height_mm = desc_mode->height_mm;
+	connector->display_info.bus_flags = st7701->desc->bus_flags;
+
+	/*
+	 * TODO: Remove once all drm drivers call
+	 * drm_connector_set_orientation_from_panel()
+	 */
+	drm_connector_set_panel_orientation(connector, st7701->orientation);
+
+	return 1;
+}
+
+static enum drm_panel_orientation st7701_get_orientation(struct drm_panel *panel)
+{
+	struct st7701 *st7701 = panel_to_st7701(panel);
+
+	return st7701->orientation;
+}
+
+static const struct drm_panel_funcs st7701_funcs = {
+	.enable		= st7701_enable,
+	.get_modes	= st7701_get_modes,
+	.get_orientation = st7701_get_orientation,
+};
+
+static void st7701_cleanup(void *data)
+{
+	struct st7701 *st7701 = (struct st7701 *)data;
+
+	drm_panel_remove(&st7701->panel);
+}
+
+static int st7701_dsi_probe(struct mipi_dsi_device *dsi)
+{
+	static const char * const supplies[] = { "VCC", "IOVCC" };
+	struct device *dev = &dsi->dev;
+	const struct st7701_panel_desc *desc;
+	struct st7701 *st7701;
+	int ret;
+
+	st7701 = devm_drm_panel_alloc(dev, struct st7701, panel, &st7701_funcs,
+				      DRM_MODE_CONNECTOR_DSI);
+	if (IS_ERR(st7701))
+		return PTR_ERR(st7701);
+
+	desc = of_device_get_match_data(dev);
+	if (!desc)
+		return -ENODEV;
+
+	/* Supplies are only switched on, never off, so a reboot keeps the panel powered */
+	ret = devm_regulator_bulk_get_enable(dev, ARRAY_SIZE(supplies), supplies);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "Failed to enable supplies\n");
+
+	ret = of_drm_get_panel_orientation(dev->of_node, &st7701->orientation);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "Failed to get orientation\n");
+
+	st7701->panel.prepare_prev_first = true;
+
+	/*
+	 * Once sleep out has been issued, ST7701 IC required to wait 120ms
+	 * before initiating new commands, plus the panel specific delay.
+	 */
+	st7701->sleep_delay = 120 + desc->panel_sleep_delay;
+
+	ret = drm_panel_of_backlight(&st7701->panel);
+	if (ret)
+		return ret;
+
+	drm_panel_add(&st7701->panel);
+
+	mipi_dsi_set_drvdata(dsi, st7701);
+	st7701->desc = desc;
+	st7701->dsi = dsi;
+
+	ret = devm_add_action_or_reset(dev, st7701_cleanup, st7701);
+	if (ret)
+		return ret;
+
+	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+			  MIPI_DSI_MODE_LPM | MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	dsi->format = desc->format;
+	dsi->lanes = desc->lanes;
+
+	ret = mipi_dsi_attach(dsi);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to init MIPI DSI\n");
+
+	return 0;
+}
+
+static void st7701_dsi_remove(struct mipi_dsi_device *dsi)
+{
+	mipi_dsi_detach(dsi);
+}
+
 static const struct of_device_id st7701_dsi_of_match[] = {
-	{ .compatible = "anbernic,rg-arc-panel", .data = &rg_arc_desc },
-	{ .compatible = "densitron,dmt028vghmcmi-1a", .data = &dmt028vghmcmi_1a_desc },
-	{ .compatible = "elida,kd50t048a", .data = &kd50t048a_desc },
-	{ .compatible = "techstar,ts8550b", .data = &ts8550b_desc },
-	{ .compatible = "winstar,wf40eswaa6mnn0", .data = &wf40eswaa6mnn0_desc },
 	{ .compatible = "newhaven,nhd40-480480af-msxp", .data = &nhd40_480480_desc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, st7701_dsi_of_match);
 
-static const struct of_device_id st7701_spi_of_match[] = {
-	{ .compatible = "anbernic,rg28xx-panel", .data = &rg28xx_desc },
-	{ .compatible = "txw,txw210001b0", .data = &txw210001b0_desc },
-	{ .compatible = "pimoroni,hyperpixel2round", .data = &hyperpixel2r_desc },
-	{ /* sentinel */ }
-};
-MODULE_DEVICE_TABLE(of, st7701_spi_of_match);
-
-static const struct spi_device_id st7701_spi_ids[] = {
-	{ "rg28xx-panel" },
-	{ "txw210001b0" },
-	{ "hyperpixel2round" },
-	{ /* sentinel */ }
-};
-MODULE_DEVICE_TABLE(spi, st7701_spi_ids);
-
 static struct mipi_dsi_driver st7701_dsi_driver = {
 	.probe		= st7701_dsi_probe,
 	.remove		= st7701_dsi_remove,
+	.shutdown	= st7701_dsi_shutdown,
 	.driver = {
 		.name		= "st7701",
 		.of_match_table	= st7701_dsi_of_match,
 	},
 };
-
-static struct spi_driver st7701_spi_driver = {
-	.probe		= st7701_spi_probe,
-	.id_table	= st7701_spi_ids,
-	.driver = {
-		.name		= "st7701",
-		.of_match_table	= st7701_spi_of_match,
-	},
-};
-
-static int __init st7701_driver_init(void)
-{
-	int err;
-
-	if (IS_ENABLED(CONFIG_SPI)) {
-		err = spi_register_driver(&st7701_spi_driver);
-		if (err)
-			return err;
-	}
-
-	if (IS_ENABLED(CONFIG_DRM_MIPI_DSI)) {
-		err = mipi_dsi_driver_register(&st7701_dsi_driver);
-		if (err) {
-			if (IS_ENABLED(CONFIG_SPI))
-				spi_unregister_driver(&st7701_spi_driver);
-			return err;
-		}
-	}
-
-	return 0;
-}
-module_init(st7701_driver_init);
-
-static void __exit st7701_driver_exit(void)
-{
-	if (IS_ENABLED(CONFIG_DRM_MIPI_DSI))
-		mipi_dsi_driver_unregister(&st7701_dsi_driver);
-
-	if (IS_ENABLED(CONFIG_SPI))
-		spi_unregister_driver(&st7701_spi_driver);
-}
-module_exit(st7701_driver_exit);
-
-MODULE_AUTHOR("Jagan Teki <jagan@amarulasolutions.com>");
-MODULE_AUTHOR("Hironori KIKUCHI <kikuchan98@gmail.com>");
+module_mipi_dsi_driver(st7701_dsi_driver);
+MODULE_AUTHOR("NINOS RIHAN @ Newhaven Display");
 MODULE_DESCRIPTION("Sitronix ST7701 LCD Panel Driver");
-MODULE_LICENSE("GPL");
+MODULE_LICENSE("GPL v2");
