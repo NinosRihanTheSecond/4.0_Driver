@@ -1,8 +1,7 @@
 /dts-v1/;
 /plugin/;
 / {
-    //compatible = "brcm,bcm2835";
-    compatible = "brcm,bcm2711";
+    compatible = "brcm,bcm2835", "brcm,bcm2711";
     fragment@0 {
         target = <&dsi1>;
         __overlay__ {
