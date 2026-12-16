@@ -535,59 +535,20 @@ static const struct st7701_panel_desc nhd21_480480_desc = {
 	.gip_sequence = nhd21_480480_gip_sequence,
 };
 
-#define ST7701_RDDPM_DISPLAY_ON		BIT(2)
-
 /*
- * Read the DCS power mode (0x0A). If the display-on bit is set the panel kept
- * its configuration (warm reboot, panel power never dropped), so the init
- * sequence must not be sent again. Any read failure is treated as a cold
- * start.
+ * Runs in .prepare (prepare_prev_first): the DSI host is up but the video
+ * stream has not started, so commands can still be sent in LP mode.
  */
-static bool st7701_display_on(struct st7701 *st7701)
-{
-	struct mipi_dsi_device *dsi = st7701->dsi;
-	unsigned long old_flags = dsi->mode_flags;
-	u8 mode = 0;
-	int ret;
-
-	/* Reads go over LP with bus turnaround on lane 0 */
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	ret = mipi_dsi_set_maximum_return_packet_size(dsi, 1);
-	if (ret < 0) {
-		dev_warn(&dsi->dev, "set max return size failed (%d)\n", ret);
-		goto fail;
-	}
-
-	ret = mipi_dsi_dcs_read(dsi, MIPI_DCS_GET_POWER_MODE, &mode, 1);
-	if (ret != 1) {
-		dev_warn(&dsi->dev, "RDDPM read failed (%d)\n", ret);
-		goto fail;
-	}
-
-	dsi->mode_flags = old_flags;
-
-	dev_info(&dsi->dev, "RDDPM = 0x%02x (reset default 0x08)\n", mode);
-
-	return mode & ST7701_RDDPM_DISPLAY_ON;
-
-fail:
-	dsi->mode_flags = old_flags;
-	return false;	/* can't tell, so do a full init */
-}
-
-static int st7701_enable(struct drm_panel *panel)
+static int st7701_prepare(struct drm_panel *panel)
 {
 	struct st7701 *st7701 = panel_to_st7701(panel);
 
-	if (!st7701_display_on(st7701)) {
-		/* Cold start (reset comes from the RC circuit), full init */
-		st7701_init_sequence(st7701);
-		st7701->desc->gip_sequence(st7701);
+	/* Reset comes from the RC circuit */
+	st7701_init_sequence(st7701);
+	st7701->desc->gip_sequence(st7701);
 
-		/* Disable Command2 */
-		st7701_switch_cmd_bkx(st7701, false, 0);
-	}
+	/* Disable Command2 */
+	st7701_switch_cmd_bkx(st7701, false, 0);
 
 	ST7701_WRITE(st7701, MIPI_DCS_EXIT_SLEEP_MODE, 0x00);
 	msleep(st7701->sleep_delay);
@@ -649,7 +610,7 @@ static enum drm_panel_orientation st7701_get_orientation(struct drm_panel *panel
 }
 
 static const struct drm_panel_funcs st7701_funcs = {
-	.enable		= st7701_enable,
+	.prepare	= st7701_prepare,
 	.get_modes	= st7701_get_modes,
 	.get_orientation = st7701_get_orientation,
 };
